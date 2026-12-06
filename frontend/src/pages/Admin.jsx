@@ -91,12 +91,21 @@ function Faculty() {
   const [list, setList] = useState([]);
   const [f, setF] = useState({ name: "", username: "", password: "", role: "faculty" });
   const [msg, setMsg] = useState("");
+  const [temp, setTemp] = useState(null);
   const load = () => api("/faculty/").then(setList);
   useEffect(() => { load(); }, []);
   const create = async () => {
     try { await api("/faculty/", { method: "POST", body: f }); setF({ name: "", username: "", password: "", role: "faculty" }); setMsg("Login created"); load(); }
     catch (e) { setMsg(e.message); }
   };
+  const reset = async (p) => {
+    if (!confirm(`Issue a temporary password for ${p.name}? Their current password will stop working.`)) return;
+    try {
+      setTemp(await api(`/faculty/${p.id}/reset-password/`, { method: "POST" }));
+      load();
+    } catch (e) { setMsg(e.message); }
+  };
+  const pending = list.filter((p) => p.reset_requested);
   return (
     <>
       <div className="card">
@@ -110,9 +119,19 @@ function Faculty() {
         </div>
         {msg && <p className="ok">{msg}</p>}
       </div>
+      {temp && (
+        <div className="card">
+          <b>Temporary password for {temp.username}:</b> <code className="temp">{temp.temporary_password}</code>
+          <p className="muted">Shown only once. Give it to them in person or by phone. They must choose a new password at their next sign-in.</p>
+          <button onClick={() => setTemp(null)}>Done</button>
+        </div>
+      )}
+      {pending.length > 0 && <p className="err">Password reset requested by: {pending.map((p) => p.name).join(", ")}</p>}
       <div className="card">
-        <table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Active batches</th><th>Free slots</th></tr></thead>
-          <tbody>{list.map((p) => <tr key={p.id}><td>{p.name}</td><td>{p.username}</td><td>{p.role}</td><td>{p.active_batches}</td><td>{p.free_slots.join(", ") || "none"}</td></tr>)}</tbody></table>
+        <table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Active batches</th><th>Free slots</th><th></th></tr></thead>
+          <tbody>{list.map((p) => (
+            <tr key={p.id}><td>{p.name}</td><td>{p.username}</td><td>{p.role}</td><td>{p.active_batches}</td><td>{p.free_slots.join(", ") || "none"}</td>
+              <td>{p.reset_requested && <small className="err">requested</small>}<button className="mini" onClick={() => reset(p)}>Reset password</button></td></tr>))}</tbody></table>
       </div>
     </>
   );

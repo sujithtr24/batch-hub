@@ -7,6 +7,7 @@ import Syllabus from "./pages/Syllabus";
 import Exams from "./pages/Exams";
 import Report from "./pages/Report";
 import Admin from "./pages/Admin";
+import Account from "./pages/Account";
 
 const BATCH_TABS = [
   ["attendance", "Attendance", Attendance],
@@ -19,6 +20,8 @@ const BATCH_TABS = [
 function Login({ onDone }) {
   const [f, setF] = useState({ username: "", password: "" });
   const [err, setErr] = useState("");
+  const [forgot, setForgot] = useState(false);
+  const [info, setInfo] = useState("");
   const submit = async (e) => {
     e.preventDefault();
     try {
@@ -27,6 +30,27 @@ function Login({ onDone }) {
       onDone();
     } catch (x) { setErr(x.message); }
   };
+  const sendForgot = async (e) => {
+    e.preventDefault();
+    setErr("");
+    try {
+      const r = await api("/auth/forgot/", { method: "POST", body: { username: f.username } });
+      setInfo(r.detail);
+    } catch (x) { setErr(x.message); }
+  };
+  if (forgot) {
+    return (
+      <form className="card login" onSubmit={sendForgot}>
+        <h1>Forgot password</h1>
+        <p className="muted">Enter your username. The Operational Lead will be notified and will give you a temporary password.</p>
+        <input placeholder="Username" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
+        {info && <p className="ok">{info}</p>}
+        {err && <p className="err">{err}</p>}
+        <button className="primary" disabled={!f.username || !!info}>Send request</button>
+        <button type="button" onClick={() => { setForgot(false); setInfo(""); setErr(""); }}>Back to sign in</button>
+      </form>
+    );
+  }
   return (
     <form className="card login" onSubmit={submit}>
       <h1>Camerin Batch Hub</h1>
@@ -34,6 +58,7 @@ function Login({ onDone }) {
       <input placeholder="Password" type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
       {err && <p className="err">{err}</p>}
       <button className="primary">Sign in</button>
+      <button type="button" className="link" onClick={() => { setForgot(true); setErr(""); }}>Forgot password?</button>
     </form>
   );
 }
@@ -51,14 +76,15 @@ export default function App() {
     setBatches(b);
     setBatchId((cur) => (b.find((x) => x.id === cur) ? cur : b[0]?.id ?? null));
   });
+  const loadMe = () => api("/me/").then(setMe);
   useEffect(() => {
     if (!authed) return;
-    api("/me/").then(setMe);
-    loadBatches();
+    loadMe().then(() => loadBatches()).catch(() => {});
   }, [authed]);
 
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
   if (!me) return null;
+  if (me.must_change_password) return <Account me={me} forced onDone={() => { loadMe(); loadBatches(); }} />;
   const batch = batches.find((b) => b.id === batchId);
   const Page = BATCH_TABS.find((t) => t[0] === tab)?.[2];
   const active = batches.filter((b) => b.status === "active");
@@ -75,7 +101,8 @@ export default function App() {
             </option>
           ))}
         </select>
-        <button onClick={() => { setToken(null); setAuthed(false); }}>Sign out</button>
+        <button onClick={() => setTab("account")}>Change password</button>
+        <button onClick={() => { setToken(null); setAuthed(false); setMe(null); }}>Sign out</button>
       </header>
       <nav>
         <button className={tab === "dashboard" ? "on" : ""} onClick={() => setTab("dashboard")}>Overview</button>
@@ -87,6 +114,7 @@ export default function App() {
       <main>
         {tab === "dashboard" && <Dashboard onOpen={(id) => { setBatchId(id); setTab("attendance"); }} />}
         {tab === "admin" && <Admin me={me} onChanged={loadBatches} />}
+        {tab === "account" && <Account me={me} />}
         {Page && (batch
           ? <Page key={`${tab}-${batch.id}`} batch={batch} me={me} batches={batches} onChanged={loadBatches} />
           : <p className="card">No batch assigned to you yet. Ask the Operational Lead to create one.</p>)}
