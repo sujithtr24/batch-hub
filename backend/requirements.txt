@@ -1,0 +1,8 @@
+Django>=5.2
+djangorestframework>=3.16
+django-cors-headers>=4.7
+whitenoise>=6.9
+gunicorn>=23
+dj-database-url>=3.0
+psycopg[binary]>=3.2
+openpyxl>=3.1
