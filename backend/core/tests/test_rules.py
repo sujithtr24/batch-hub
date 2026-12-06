@@ -254,3 +254,69 @@ class ImportTests(TestCase):
         b = Batch.objects.get(code="CAM26-42")
         self.assertEqual((b.slot_no, b.course.name), (2, "Python Full Stack + DSML"))
         self.assertTrue(b.course.template.exists())
+
+
+class PasswordTests(TestCase):
+    def setUp(self):
+        self.lead = user("lead", "lead")
+        self.f1 = user("f1")
+        self.f1.set_password("OldPass#2468"); self.f1.save()
+        self.api = APIClient()
+
+    def login(self, name, pw):
+        return self.api.post("/api/auth/login/", {"username": name, "password": pw}, format="json")
+
+    def test_forgot_is_same_reply_for_unknown_user_and_creates_one_request(self):
+        from core.models import PasswordResetRequest
+        a = self.api.post("/api/auth/forgot/", {"username": "f1"}, format="json")
+        b = self.api.post("/api/auth/forgot/", {"username": "nobody"}, format="json")
+        self.assertEqual(a.status_code, 200)
+        self.assertEqual(a.json(), b.json())
+        self.api.post("/api/auth/forgot/", {"username": "f1"}, format="json")  # repeat
+        self.assertEqual(PasswordResetRequest.objects.filter(user=self.f1, resolved=False).count(), 1)
+
+    def test_change_password_rules_and_old_token_revoked(self):
+        old = self.login("f1", "OldPass#2468").json()["token"]
+        c = APIClient(); c.credentials(HTTP_AUTHORIZATION=f"Token {old}")
+        self.assertEqual(c.post("/api/auth/change-password/", {"current": "wrong", "new": "NewPass#9753"}, format="json").status_code, 400)
+        self.assertEqual(c.post("/api/auth/change-password/", {"current": "OldPass#2468", "new": "short"}, format="json").status_code, 400)
+        self.assertEqual(c.post("/api/auth/change-password/", {"current": "OldPass#2468", "new": "OldPass#2468"}, format="json").status_code, 400)
+        r = c.post("/api/auth/change-password/", {"current": "OldPass#2468", "new": "NewPass#9753"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotEqual(r.json()["token"], old)
+        self.assertEqual(c.get("/api/me/").status_code, 401)  # old token no longer works
+        self.assertEqual(self.login("f1", "OldPass#2468").status_code, 400)
+        self.assertEqual(self.login("f1", "NewPass#9753").status_code, 200)
+
+    def test_reset_by_lead_forces_change_and_locks_everything_else(self):
+        from core.models import PasswordResetRequest
+        self.api.post("/api/auth/forgot/", {"username": "f1"}, format="json")
+        cl = client_for(self.lead)
+        r = cl.post(f"/api/faculty/{self.f1.id}/reset-password/")
+        self.assertEqual(r.status_code, 200)
+        temp = r.json()["temporary_password"]
+        self.assertFalse(PasswordResetRequest.objects.filter(user=self.f1, resolved=False).exists())
+        tok = self.login("f1", temp)
+        self.assertEqual(tok.status_code, 200)
+        self.assertTrue(tok.json()["must_change_password"])
+        c = APIClient(); c.credentials(HTTP_AUTHORIZATION=f"Token {tok.json()['token']}")
+        self.assertEqual(c.get("/api/me/").status_code, 200)
+        self.assertEqual(c.get("/api/batches/").status_code, 403)   # locked until the password is changed
+        self.assertEqual(c.get("/api/courses/").status_code, 403)
+        r = c.post("/api/auth/change-password/", {"current": temp, "new": "FreshPass#7531"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        c.credentials(HTTP_AUTHORIZATION=f"Token {r.json()['token']}")
+        self.assertEqual(c.get("/api/batches/").status_code, 200)
+
+    def test_only_managers_reset_and_only_tech_head_resets_managers(self):
+        self.assertEqual(client_for(self.f1).post(f"/api/faculty/{self.lead.id}/reset-password/").status_code, 403)
+        other = user("lead2", "lead")
+        self.assertEqual(client_for(self.lead).post(f"/api/faculty/{other.id}/reset-password/").status_code, 403)
+        head = user("head", "tech_head")
+        self.assertEqual(client_for(head).post(f"/api/faculty/{other.id}/reset-password/").status_code, 200)
+
+    def test_faculty_list_flags_pending_requests(self):
+        self.api.post("/api/auth/forgot/", {"username": "f1"}, format="json")
+        rows = {r["username"]: r for r in client_for(self.lead).get("/api/faculty/").json()}
+        self.assertTrue(rows["f1"]["reset_requested"])
+        self.assertFalse(rows["lead"]["reset_requested"])

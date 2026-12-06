@@ -34,6 +34,7 @@ if os.environ.get('RENDER_EXTERNAL_HOSTNAME'):
 if DEBUG:
     ALLOWED_HOSTS += ['localhost', '127.0.0.1', '[::1]', 'testserver']
 
+
 # Application definition
 
 INSTALLED_APPS = [
@@ -138,9 +139,10 @@ CORS_ALLOWED_ORIGINS = [o for o in os.environ.get('CORS_ORIGINS', 'http://localh
 CSRF_TRUSTED_ORIGINS = [o for o in os.environ.get('CSRF_ORIGINS', '').split(',') if o]
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework.authentication.TokenAuthentication'],
-    'DEFAULT_PERMISSION_CLASSES': ['rest_framework.permissions.IsAuthenticated'],
+    'DEFAULT_PERMISSION_CLASSES': ['core.permissions.IsSettled'],
+    # per client address as seen by the server (behind a proxy this can be shared, so keep the limits generous)
+    'DEFAULT_THROTTLE_RATES': {'login': '60/min', 'forgot': '10/hour'},
 }
-
 
 # --- production hardening (Render sits behind a TLS-terminating proxy)
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

@@ -13,6 +13,9 @@ router.register("exams", api.ExamViewSet, basename="exam")
 urlpatterns = [
     path("auth/login/", api.login),
     path("me/", api.me),
+    path("auth/forgot/", api.forgot_password),
+    path("auth/change-password/", api.change_password),
+    path("faculty/<int:pk>/reset-password/", api.reset_password),
     path("dashboard/", api.dashboard),
     path("faculty/", api.faculty),
     path("slot-grid/", api.slot_grid),

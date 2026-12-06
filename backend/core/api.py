@@ -1,25 +1,29 @@
 import csv
 import io
+import secrets
 from datetime import date as date_cls
 from decimal import Decimal, InvalidOperation
 
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.contrib.auth.models import User
 from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from rest_framework import serializers, viewsets
 from rest_framework.authtoken.models import Token
-from rest_framework.decorators import action, api_view, permission_classes
+from rest_framework.decorators import action, api_view, permission_classes, throttle_classes
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
 from .models import (
     SLOT_TIMES, AttendanceRecord, Batch, Course, CriterionMark, Enrollment, Exam, ExamCriterion, ExamMark,
-    Holiday, MockTemplate, MonthlyOverride, Profile, Student, SyllabusItem, SyllabusTemplateItem,
-    TemplateCriterion,
+    Holiday, MockTemplate, MonthlyOverride, PasswordResetRequest, Profile, Student, SyllabusItem,
+    SyllabusTemplateItem, TemplateCriterion,
 )
-from .permissions import ManagerWritesOnly, can_work_in, is_manager, role_of
+from .permissions import MANAGER_ROLES, ManagerWritesOnly, can_work_in, is_manager, role_of
 from .services import (
     RuleError, add_months, batch_report, check_slot_free, copy_template_to_batch, free_slots, pct,
     split_batch, transfer_student,
@@ -57,8 +61,17 @@ def dec(v, field="value"):
 
 
 # --------------------------------------------------------------------------- auth / me
+class LoginThrottle(AnonRateThrottle):
+    scope = "login"
+
+
+class ForgotThrottle(AnonRateThrottle):
+    scope = "forgot"
+
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
+@throttle_classes([LoginThrottle])
 def login(request):
     user = authenticate(username=request.data.get("username"), password=request.data.get("password"))
     if not user:
@@ -68,8 +81,69 @@ def login(request):
 
 
 def me_payload(user):
+    profile = getattr(user, "profile", None)
     return {"id": user.id, "username": user.get_username(), "name": user.get_full_name() or user.get_username(),
-            "role": role_of(user), "is_manager": is_manager(user)}
+            "role": role_of(user), "is_manager": is_manager(user),
+            "must_change_password": bool(profile and profile.must_change_password)}
+
+
+# --------------------------------------------------------------------------- passwords
+@api_view(["POST"])
+@permission_classes([AllowAny])
+@throttle_classes([ForgotThrottle])
+def forgot_password(request):
+    """Records a request for the Lead to act on. The reply is identical whether or not the username exists."""
+    username = (request.data.get("username") or "").strip()
+    user = User.objects.filter(username=username, is_active=True).first() if username else None
+    if user and not PasswordResetRequest.objects.filter(user=user, resolved=False).exists():
+        PasswordResetRequest.objects.create(user=user)
+    return Response({"detail": "If that username exists, the Operational Lead has been notified "
+                               "and will give you a temporary password."})
+
+
+@api_view(["POST"])
+def change_password(request):
+    """Signed-in user changes their own password. Old tokens stop working; a fresh one is returned."""
+    current, new = request.data.get("current", ""), request.data.get("new", "")
+    user = request.user
+    if not user.check_password(current):
+        raise ValidationError({"detail": "Current password is incorrect"})
+    if new == current:
+        raise ValidationError({"detail": "New password must be different from the current one"})
+    try:
+        validate_password(new, user)
+    except DjangoValidationError as e:
+        raise ValidationError({"detail": " ".join(e.messages)})
+    with transaction.atomic():
+        user.set_password(new)
+        user.save()
+        Profile.objects.filter(user=user).update(must_change_password=False)
+        PasswordResetRequest.objects.filter(user=user, resolved=False).update(resolved=True)
+        Token.objects.filter(user=user).delete()
+        token = Token.objects.create(user=user)
+    return Response({"token": token.key})
+
+
+@api_view(["POST"])
+def reset_password(request, pk):
+    """Manager issues a one-time temporary password (shown once). The user must change it at next sign-in."""
+    need_manager(request)
+    target = User.objects.filter(pk=pk, is_active=True).first()
+    if target is None:
+        raise ValidationError({"detail": "unknown user"})
+    if role_of(target) in MANAGER_ROLES and role_of(request.user) != "tech_head":
+        raise PermissionDenied("Only the Technical Head can reset a manager's password")
+    alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+    temp = "".join(secrets.choice(alphabet) for _ in range(10))
+    with transaction.atomic():
+        target.set_password(temp)
+        target.save()
+        profile, _ = Profile.objects.get_or_create(user=target)
+        profile.must_change_password = True
+        profile.save()
+        PasswordResetRequest.objects.filter(user=target, resolved=False).update(resolved=True)
+        Token.objects.filter(user=target).delete()
+    return Response({"username": target.get_username(), "temporary_password": temp})
 
 
 @api_view(["GET"])
@@ -203,6 +277,7 @@ def faculty(request):
     for u in User.objects.filter(is_active=True).select_related("profile").order_by("first_name", "username"):
         out.append({**me_payload(u), "phone": getattr(getattr(u, "profile", None), "phone", ""),
                     "free_slots": free_slots(u),
+                    "reset_requested": PasswordResetRequest.objects.filter(user=u, resolved=False).exists(),
                     "active_batches": u.batches.filter(status="active").count()})
     return Response(out, status=201 if request.method == "POST" else 200)
 

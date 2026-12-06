@@ -22,9 +22,21 @@ class Profile(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="profile")
     role = models.CharField(max_length=12, choices=Role.choices, default=Role.FACULTY)
     phone = models.CharField(max_length=40, blank=True)
+    # set when a manager issues a temporary password; the user must choose their own before doing anything else
+    must_change_password = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.user.get_username()} ({self.role})"
+
+
+class PasswordResetRequest(models.Model):
+    """'Forgot password' request, shown to the Lead/Technical Head in Admin > Faculty."""
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reset_requests")
+    requested_at = models.DateTimeField(auto_now_add=True)
+    resolved = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-requested_at"]
 
 
 class Course(models.Model):
